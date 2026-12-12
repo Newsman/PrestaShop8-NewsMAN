@@ -177,11 +177,16 @@ class Purchase
      * reload of the confirmation page does not send the purchase again.
      *
      * An order counts as received only after the tracker confirmed a purchase
-     * (_nzm.onPurchase, called on an OK response) while the request for this
+     * (_nzm.onPurchase, called on an OK response) while a request for this
      * order, issued on this page, is no longer waiting in the tracker's
      * nzm_retry queue. Anything less (tracker blocked, request failed, consent
      * denied, storage unavailable) leaves the order unmarked and the purchase is
      * sent again on the next view.
+     *
+     * A failed request of an earlier view may still wait in nzm_retry for its
+     * next try. It does not keep the order unmarked, and once the order is
+     * marked it is taken out of the queue, so the tracker does not send the
+     * same purchase again.
      *
      * @param string[] $orderIds
      */
@@ -215,37 +220,59 @@ function nzmIsOrderPurchase(url, orderId) {
 }
 function nzmPurchaseDelivered(orderId) {
     var requests = window._nzm && window._nzm.stats && window._nzm.stats.requests;
-    var issued = false;
-    for (var i = 0; requests && i < requests.length; i++) {
-        if (nzmIsOrderPurchase(requests[i], orderId)) {
-            issued = true;
-        }
-    }
-    if (!issued) {
-        return false;
-    }
     var pending = JSON.parse(window.localStorage.getItem('nzm_retry') || '[]');
-    if (!Array.isArray(pending)) {
+    if (!requests || !Array.isArray(pending)) {
         return false;
     }
+    var queued = {};
     for (var j = 0; j < pending.length; j++) {
-        if (!pending[j] || typeof pending[j].url !== 'string' || nzmIsOrderPurchase(pending[j].url, orderId)) {
+        if (!pending[j] || typeof pending[j].url !== 'string') {
             return false;
         }
+        queued[pending[j].url] = true;
     }
-    return true;
+    // A request of this page that the tracker no longer keeps for a retry.
+    for (var i = 0; i < requests.length; i++) {
+        if (typeof requests[i] === 'string' && nzmIsOrderPurchase(requests[i], orderId) &&
+            !Object.prototype.hasOwnProperty.call(queued, requests[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+// Failed requests of earlier views for these orders, still waiting for a retry.
+function nzmDropQueuedPurchases(orderIds) {
+    var pending = JSON.parse(window.localStorage.getItem('nzm_retry') || '[]');
+    if (!Array.isArray(pending)) {
+        return;
+    }
+    var kept = [];
+    for (var j = 0; j < pending.length; j++) {
+        var drop = false;
+        for (var n = 0; n < orderIds.length; n++) {
+            if (pending[j] && typeof pending[j].url === 'string' && nzmIsOrderPurchase(pending[j].url, orderIds[n])) {
+                drop = true;
+            }
+        }
+        if (!drop) {
+            kept.push(pending[j]);
+        }
+    }
+    if (kept.length !== pending.length) {
+        window.localStorage.setItem('nzm_retry', JSON.stringify(kept));
+    }
 }
 function nzmMarkSent() {
     try {
         var sent = nzmSentOrders();
-        var changed = false;
+        var marked = [];
         for (var n = 0; n < nzmOrderIds.length; n++) {
             if (!sent[nzmOrderIds[n]] && nzmPurchaseDelivered(nzmOrderIds[n])) {
                 sent[nzmOrderIds[n]] = Date.now();
-                changed = true;
+                marked.push(nzmOrderIds[n]);
             }
         }
-        if (!changed) {
+        if (!marked.length) {
             return;
         }
         var ids = [];
@@ -259,6 +286,7 @@ function nzmMarkSent() {
             delete sent[ids[k]];
         }
         window.localStorage.setItem(nzmSentKey, JSON.stringify(sent));
+        nzmDropQueuedPurchases(marked);
     } catch (e) {}
 }
 function nzmWatchDelivery(attempt) {
