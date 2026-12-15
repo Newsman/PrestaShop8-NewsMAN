@@ -14,8 +14,11 @@ namespace PrestaShop\Module\Newsmanv8\Action\Order;
 use PrestaShop\Module\Newsmanv8\Config;
 use PrestaShop\Module\Newsmanv8\Export\Order\StatusMapper;
 use PrestaShop\Module\Newsmanv8\Logger;
-use PrestaShop\Module\Newsmanv8\Service\Context\Remarketing\SaveOrders as SaveOrdersContext;
+use PrestaShop\Module\Newsmanv8\Api\Client;
+use PrestaShop\Module\Newsmanv8\Service\Context\Remarketing\SaveOrder as SaveOrderContext;
+use PrestaShop\Module\Newsmanv8\Service\Remarketing\SaveOrder as SaveOrderService;
 use PrestaShop\Module\Newsmanv8\Service\Remarketing\SaveOrders as SaveOrdersService;
+use PrestaShop\Module\Newsmanv8\Validator\Email as EmailValidator;
 use PrestaShop\PrestaShop\Adapter\Configuration;
 use PrestaShop\PrestaShop\Core\Domain\Shop\ValueObject\ShopConstraint;
 
@@ -29,6 +32,8 @@ class Save
     protected Logger $logger;
     protected StatusMapper $statusMapper;
     protected SaveOrdersService $saveOrdersService;
+
+    protected ?SaveOrderService $saveOrderService;
     protected Configuration $configuration;
 
     public function __construct(
@@ -37,12 +42,14 @@ class Save
         StatusMapper $statusMapper,
         SaveOrdersService $saveOrdersService,
         Configuration $configuration,
+        ?SaveOrderService $saveOrderService = null,
     ) {
         $this->config = $config;
         $this->logger = $logger;
         $this->statusMapper = $statusMapper;
         $this->saveOrdersService = $saveOrdersService;
         $this->configuration = $configuration;
+        $this->saveOrderService = $saveOrderService;
     }
 
     /**
@@ -137,14 +144,13 @@ class Save
                 }
             }
 
-            $orderRow = $details;
-            $orderRow['products'] = $productsData;
-
-            $context = new SaveOrdersContext();
+            // One order goes to remarketing.saveOrder: unlike remarketing.saveOrders, it has no rate limit.
+            $context = new SaveOrderContext();
             $context->setListId($this->config->getListId($shopConstraint))
-                ->setOrders([$orderRow]);
+                ->setOrderDetails($details)
+                ->setOrderProducts($productsData);
 
-            $this->saveOrdersService->executeForShop($context, $shopConstraint);
+            $this->getSaveOrderService()->executeForShop($context, $shopConstraint);
 
             \Hook::exec('actionNewsmanAfterOrderSave', [
                 'order_id' => $orderId,
@@ -156,6 +162,23 @@ class Save
         } catch (\Exception $e) {
             $this->logger->logException($e);
         }
+    }
+
+    /**
+     * The remarketing.saveOrder service; built here when the service container of an earlier version does not pass it
+     */
+    protected function getSaveOrderService(): SaveOrderService
+    {
+        if (null === $this->saveOrderService) {
+            $this->saveOrderService = new SaveOrderService(
+                $this->config,
+                $this->logger,
+                new Client($this->config, $this->logger),
+                new EmailValidator()
+            );
+        }
+
+        return $this->saveOrderService;
     }
 
     /**

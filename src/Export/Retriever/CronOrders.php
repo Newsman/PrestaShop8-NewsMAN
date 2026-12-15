@@ -39,7 +39,8 @@ class CronOrders extends SendOrders implements RetrieverInterface
             $data['created_at']['from'] = date('Y-m-d', strtotime('-' . $lastDays . ' days'));
         }
 
-        $data['limit'] = self::DEFAULT_PAGE_SIZE;
+        // One call to NewsMAN for each batch of orders, read from the database in smaller pages.
+        $data['limit'] = $this->getBatchSize();
         $parameters = $this->processListParameters($data, $shopIds);
 
         $return = [];
