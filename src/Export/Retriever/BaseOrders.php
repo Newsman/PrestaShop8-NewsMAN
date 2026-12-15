@@ -54,7 +54,9 @@ class BaseOrders extends AbstractRetriever implements RetrieverInterface
         $sql .= ' LEFT JOIN `' . _DB_PREFIX_ . 'address` a ON o.id_address_invoice = a.id_address';
         $sql .= ' LEFT JOIN `' . _DB_PREFIX_ . 'customer` c ON o.id_customer = c.id_customer';
 
-        $where = [];
+        // An order without a status (current_state 0) was left behind by a payment module that failed
+        // while creating it: it is not a real order, so it is never exported.
+        $where = ['o.current_state > 0'];
         if (!empty($shopIds)) {
             $where[] = 'o.id_shop IN (' . implode(',', array_map('intval', $shopIds)) . ')';
         }
@@ -69,9 +71,7 @@ class BaseOrders extends AbstractRetriever implements RetrieverInterface
             }
         }
 
-        if (!empty($where)) {
-            $sql .= ' WHERE ' . implode(' AND ', $where);
-        }
+        $sql .= ' WHERE ' . implode(' AND ', $where);
 
         if (isset($params['sort']) && isset($params['order'])) {
             $sql .= ' ORDER BY ' . $params['sort'] . ' ' . $params['order'];
